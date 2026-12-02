@@ -20,7 +20,7 @@ from frappe.core.api.file import (
 )
 from frappe.exceptions import ValidationError
 from frappe.tests.utils import FrappeTestCase
-from frappe.utils import get_files_path
+from frappe.utils import get_files_path, get_url
 
 if TYPE_CHECKING:
 	from frappe.core.doctype.file.file import File
@@ -730,9 +730,17 @@ class TestPrivateFileAccess(FrappeTestCase):
 		name = private_file.file_url.rsplit("/", 1)[1]
 
 		frappe.set_user(self.other_user)
+		own_file = frappe.get_doc(
+			doctype="File", file_name="own.txt", content=frappe.generate_hash(), is_private=1
+		).insert()
+
 		for file_url in (f"/private/files/./{name}", f"/private/files/{name.replace('.', '%2E')}"):
 			file = frappe.get_doc(doctype="File", file_url=file_url)
 			self.assertRaises(frappe.PermissionError, file.insert)
+
+			own_file.reload()
+			own_file.file_url = file_url
+			self.assertRaises(frappe.PermissionError, own_file.save)
 
 	def test_file_url_is_normalised(self):
 		for messy in ("/private/files/./a.txt", "/private/files/.//a.txt"):
@@ -745,6 +753,59 @@ class TestPrivateFileAccess(FrappeTestCase):
 			file = frappe.new_doc("File")
 			file.file_url = file_url
 			self.assertRaisesRegex(frappe.ValidationError, "File URL", file.normalize_file_url)
+
+	def make_own_file(self):
+		frappe.set_user(self.other_user)
+		return frappe.get_doc(
+			doctype="File", file_name="own.txt", content=frappe.generate_hash(), is_private=1
+		).insert()
+
+	def test_absolute_url_of_private_file(self):
+		private_file = self.make_private_file()
+		own_file = self.make_own_file()
+
+		for host in (get_url(), "https://alias.example.com"):
+			file = frappe.get_doc(doctype="File", file_url=host + private_file.file_url)
+			self.assertRaises(frappe.PermissionError, file.insert)
+
+			own_file.reload()
+			own_file.file_url = host + private_file.file_url
+			self.assertRaises(frappe.PermissionError, own_file.save)
+
+		# for a user with access, a link to this site becomes a local file
+		frappe.set_user(self.owner_user)
+		file = frappe.get_doc(doctype="File", file_url=get_url() + private_file.file_url).insert()
+		self.assertEqual((file.file_url, file.is_private), (private_file.file_url, 1))
+
+	def test_name_of_private_file_without_file_url(self):
+		private_file = self.make_private_file()
+		own_file = self.make_own_file()
+		file_name = private_file.file_url.rsplit("/", 1)[1]
+
+		for is_private in (0, 1):
+			file = frappe.get_doc(doctype="File", file_name=file_name, is_private=is_private)
+			self.assertRaises(frappe.PermissionError, file.insert)
+
+		own_file.file_url = ""
+		own_file.file_name = file_name
+		self.assertRaises(frappe.PermissionError, own_file.save)
+
+		# uploading a file with the same name is fine, it is stored under another name
+		file = frappe.get_doc(doctype="File", file_name=file_name, content="other", is_private=1).insert()
+		self.assertNotEqual(file.file_url, private_file.file_url)
+
+	def test_privacy_change_only_moves_the_file_at_file_url(self):
+		private_file = self.make_private_file()
+		name = private_file.file_url.rsplit("/", 1)[1]
+		own_file = self.make_own_file()
+
+		for file_url in (f"/private/files/folder/{name}", f"/files/folder/{name}"):
+			own_file.reload()
+			own_file.file_url = file_url
+			own_file.is_private = 0
+			self.assertRaises(OSError, own_file.save)
+			self.assertTrue(os.path.exists(private_file.get_full_path()))
+			self.assertEqual(frappe.db.get_value("File", private_file.name, "is_private"), 1)
 
 
 class TestFileUtils(FrappeTestCase):

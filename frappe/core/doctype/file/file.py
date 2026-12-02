@@ -61,6 +61,8 @@ class File(Document):
 	def before_insert(self):
 		# Ensure correct formatting and type
 		self.file_url = unquote(self.file_url) if self.file_url else ""
+		# a link to this site is a local file
+		self.validate_remote_file()
 		self.normalize_file_url()
 
 		self.set_folder_name()
@@ -73,9 +75,7 @@ class File(Document):
 		if self.is_folder:
 			return
 
-		if self.is_remote_file:
-			self.validate_remote_file()
-		else:
+		if not self.is_remote_file:
 			self.save_file(content=self.get_content())
 			self.flags.new_file = True
 			frappe.local.rollback_observers.append(self)
@@ -96,7 +96,9 @@ class File(Document):
 		self.validate_attachment_references()
 
 		# must run before handle_is_private_changed, which legitimately rewrites file_url
-		if not self.is_new() and self.has_value_changed("file_url"):
+		# without a file_url, file_name and is_private decide which file is read
+		if not self.is_new() and (self.has_value_changed("file_url") or not self.file_url):
+			self.normalize_file_url()
 			self.validate_private_file_access()
 
 		# when dict is passed to get_doc for creation of new_doc, is_new returns None
@@ -118,11 +120,14 @@ class File(Document):
 		slips past the check as a new URL while still reading `secret.pdf` from disk.
 		Pinning every row to the canonical URL keeps the two views in step.
 		"""
-		if not self.file_url or self.is_remote_file:
+		if not self.file_url:
 			return
 
 		if ".." in self.file_url.split("/"):
 			frappe.throw(_("The File URL you've entered is incorrect"), title=_("Invalid File URL"))
+
+		if self.is_remote_file:
+			return
 
 		for prefix in ("/private/files/", "/files/"):
 			if not self.file_url.startswith(prefix):
@@ -133,12 +138,29 @@ class File(Document):
 			self.file_url = prefix + name
 			return
 
-	def validate_private_file_access(self):
-		"""Validate that the user has permission to access an existing private file."""
+	def get_private_file_url(self):
+		"""Return the `/private/files/` URL that `get_full_path` would read, if any."""
+		prefix = "/private/files/"
+
 		if not self.file_url:
+			# save_file() stores new content under a name that is not in use
+			if self.is_folder or (self.is_new() and self.content):
+				return
+			return prefix + (self.file_name or "")
+
+		if prefix not in self.file_url:
 			return
 
-		filters = {"file_url": self.file_url, "is_private": 1}
+		# Regardless of the host: which hosts are this site depends on the request
+		return posixpath.normpath(self.file_url[self.file_url.index(prefix) :])
+
+	def validate_private_file_access(self):
+		"""Validate that the user has permission to access an existing private file."""
+		file_url = self.get_private_file_url()
+		if not file_url:
+			return
+
+		filters = {"file_url": file_url, "is_private": 1}
 		if not self.is_new():
 			filters["name"] = ["!=", self.name]
 
@@ -249,7 +271,8 @@ class File(Document):
 		from pathlib import Path
 
 		old_file_url = self.file_url
-		file_name = self.file_url.split("/")[-1]
+		# keep subfolders, so that only the file at file_url itself is moved
+		file_name = re.sub(r"^(/private)?/files/", "", self.file_url).lstrip("/")
 		private_file_path = Path(frappe.get_site_path("private", "files", file_name))
 		public_file_path = Path(frappe.get_site_path("public", "files", file_name))
 
