@@ -847,6 +847,15 @@ class TestPrivateFileAccess(FrappeTestCase):
 		user.save(ignore_permissions=True)
 		self.assertEqual(self.get_attachments(self.owner_user), [attached])
 
+	def test_unchanged_attach_field_is_not_reattached(self):
+		private_file = self.make_private_file()
+		frappe.db.set_value("User", self.other_user, "user_image", private_file.file_url)
+
+		frappe.set_user(self.other_user)
+		with patch.object(frappe.get_doc("User", self.other_user).__class__, "log_error") as log_error:
+			frappe.get_doc("User", self.other_user).save(ignore_permissions=True)
+		log_error.assert_not_called()
+
 	def test_folder_cannot_have_file_url(self):
 		folder = frappe.get_doc(
 			doctype="File", file_name=frappe.generate_hash(length=10), is_folder=1, folder="Home"
