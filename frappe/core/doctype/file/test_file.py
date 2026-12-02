@@ -672,6 +672,45 @@ class TestAttachmentsAccess(FrappeTestCase):
 		frappe.db.rollback()
 
 
+class TestPrivateFileAccess(FrappeTestCase):
+	"""Knowing the URL of a private file must not be enough to get access to it."""
+
+	def setUp(self):
+		self.owner_user = self.make_user()
+		self.other_user = self.make_user()
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+
+	def make_user(self):
+		email = f"{frappe.generate_hash(length=10)}@example.com"
+		frappe.get_doc(
+			doctype="User", email=email, first_name="File", user_type="Website User", send_welcome_email=0
+		).insert(ignore_permissions=True)
+		return email
+
+	def make_private_file(self):
+		frappe.set_user(self.owner_user)
+		return frappe.get_doc(
+			doctype="File",
+			file_name=f"{frappe.generate_hash(length=10)}.txt",
+			content=frappe.generate_hash(),
+			is_private=1,
+		).insert()
+
+	def test_insert_with_url_of_private_file(self):
+		private_file = self.make_private_file()
+
+		# the owner may reuse it
+		frappe.get_doc(doctype="File", file_url=private_file.file_url).insert()
+
+		for user in (self.other_user, "Guest"):
+			frappe.set_user(user)
+			file = frappe.get_doc(doctype="File", file_url=private_file.file_url)
+			self.assertRaises(frappe.PermissionError, file.insert, ignore_permissions=True)
+
+
 class TestFileUtils(FrappeTestCase):
 	def test_extract_images_from_doc(self):
 		# with filename in data URI
