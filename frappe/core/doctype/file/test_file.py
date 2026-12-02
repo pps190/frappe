@@ -917,6 +917,22 @@ class TestFilePermission(FrappeTestCase):
 			self.assertPermissions(unattached, user, read=True, write=False)
 			self.assertPermissions(attached, user, read=True, write=False)
 
+	def test_move_file_between_folders_of_another_user(self):
+		folder = frappe.get_doc(
+			doctype="File", file_name=frappe.generate_hash(length=10), is_folder=1, folder="Home"
+		).insert()
+		other_file = self.make_file(folder="Home")
+
+		self.addCleanup(frappe.set_user, "Administrator")
+		frappe.set_user(self.desk_user)
+		own_file = self.make_file(folder="Home")
+		move_file([{"name": own_file.name}], folder.name, "Home")
+		self.assertEqual(frappe.db.get_value("File", own_file.name, "folder"), folder.name)
+
+		self.assertRaises(
+			frappe.PermissionError, move_file, [{"name": other_file.name}], folder.name, "Home"
+		)
+
 	def test_query_conditions_combine_with_other_hooks(self):
 		conditions = get_permission_query_conditions(self.desk_user)
 		public_file = self.make_file()

@@ -112,9 +112,9 @@ def move_file(file_list: list[File], new_parent: str, old_parent: str) -> None:
 	for file_obj in file_list:
 		setup_folder_path(file_obj.get("name"), new_parent)
 
-	# recalculate sizes
-	frappe.get_doc("File", old_parent).save()
-	frappe.get_doc("File", new_parent).save()
+	# recalculate sizes, permissions were checked for each file
+	frappe.get_doc("File", old_parent).save(ignore_permissions=True)
+	frappe.get_doc("File", new_parent).save(ignore_permissions=True)
 
 
 @frappe.whitelist()
