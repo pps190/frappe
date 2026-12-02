@@ -857,11 +857,12 @@ def get_permission_query_conditions(user: str = None) -> str:
 		return f""" `tabFile`.`owner` = {frappe.db.escape(user)} """
 
 	readable_doctypes = ", ".join(repr(dt) for dt in get_doctypes_with_read())
-	return f"""
+	# parenthesised, because conditions from other hooks are ANDed to this one
+	return f"""(
 		(`tabFile`.`is_private` = 0)
 		OR (`tabFile`.`attached_to_doctype` IS NULL AND `tabFile`.`owner` = {frappe.db.escape(user)})
 		OR (`tabFile`.`attached_to_doctype` IN ({readable_doctypes}))
-	"""
+	)"""
 
 
 # Note: kept at the end to not cause circular, partial imports & maintain backwards compatibility

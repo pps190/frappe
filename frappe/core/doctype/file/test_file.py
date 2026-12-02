@@ -18,7 +18,7 @@ from frappe.core.api.file import (
 	move_file,
 	unzip_file,
 )
-from frappe.core.doctype.file.file import has_permission
+from frappe.core.doctype.file.file import get_permission_query_conditions, has_permission
 from frappe.exceptions import ValidationError
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import get_files_path, get_url
@@ -870,6 +870,60 @@ class TestPrivateFileAccess(FrappeTestCase):
 			doctype="File", file_name="folder", is_folder=1, folder="Home", file_url="/private/files/a.txt"
 		)
 		self.assertRaises(frappe.ValidationError, folder.insert)
+
+
+class TestFilePermission(FrappeTestCase):
+	def setUp(self):
+		self.website_user = self.make_user("Website User")
+		self.desk_user = self.make_user("System User")
+		self.todo = frappe.get_doc(doctype="ToDo", description="test").insert()
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+
+	def make_user(self, user_type):
+		user = frappe.get_doc(
+			doctype="User",
+			email=f"{frappe.generate_hash(length=10)}@example.com",
+			first_name="File",
+			send_welcome_email=0,
+		).insert()
+		if user_type == "System User":
+			user.add_roles("Blogger")
+		self.assertEqual(user.user_type, user_type)
+		return user.name
+
+	def make_file(self, **kwargs):
+		return frappe.get_doc(
+			doctype="File",
+			file_name=f"{frappe.generate_hash(length=10)}.txt",
+			content=frappe.generate_hash(),
+			**kwargs,
+		).insert()
+
+	def assertPermissions(self, file, user, read, write):
+		frappe.set_user(user)
+		self.addCleanup(frappe.set_user, "Administrator")
+		for ptype, expected in (("read", read), ("write", write), ("delete", write)):
+			self.assertEqual(bool(has_permission(file, ptype, user)), expected, (user, ptype))
+		frappe.set_user("Administrator")
+
+	def test_public_file_is_read_only_for_other_users(self):
+		unattached = self.make_file()
+		attached = self.make_file(attached_to_doctype="ToDo", attached_to_name=self.todo.name)
+
+		for user in (self.website_user, self.desk_user, "Guest"):
+			self.assertPermissions(unattached, user, read=True, write=False)
+			self.assertPermissions(attached, user, read=True, write=False)
+
+	def test_query_conditions_combine_with_other_hooks(self):
+		conditions = get_permission_query_conditions(self.desk_user)
+		public_file = self.make_file()
+		files = frappe.db.sql(
+			f"select name from `tabFile` where name = %s and {conditions} and 1 = 0", public_file.name
+		)
+		self.assertFalse(files)
 
 
 class TestFileUtils(FrappeTestCase):
