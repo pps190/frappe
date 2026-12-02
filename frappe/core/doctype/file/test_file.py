@@ -807,6 +807,21 @@ class TestPrivateFileAccess(FrappeTestCase):
 			self.assertTrue(os.path.exists(private_file.get_full_path()))
 			self.assertEqual(frappe.db.get_value("File", private_file.name, "is_private"), 1)
 
+	def test_folder_cannot_have_file_url(self):
+		folder = frappe.get_doc(
+			doctype="File", file_name=frappe.generate_hash(length=10), is_folder=1, folder="Home"
+		)
+		folder.insert()
+		self.assertFalse(folder.file_url)
+
+		folder.file_url = "/private/files/somewhere.txt"
+		self.assertRaises(frappe.ValidationError, folder.save)
+
+		folder = frappe.get_doc(
+			doctype="File", file_name="folder", is_folder=1, folder="Home", file_url="/private/files/a.txt"
+		)
+		self.assertRaises(frappe.ValidationError, folder.insert)
+
 
 class TestFileUtils(FrappeTestCase):
 	def test_extract_images_from_doc(self):

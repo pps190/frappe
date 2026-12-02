@@ -73,6 +73,8 @@ class File(Document):
 		self.validate_private_file_access()
 
 		if self.is_folder:
+			if self.file_url:
+				frappe.throw(_("A folder cannot have a File URL"))
 			return
 
 		if not self.is_remote_file:
@@ -88,6 +90,8 @@ class File(Document):
 
 	def validate(self):
 		if self.is_folder:
+			if self.file_url:
+				frappe.throw(_("A folder cannot have a File URL"))
 			return
 
 		# Ensure correct formatting and type
