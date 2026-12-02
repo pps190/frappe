@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import frappe
 from frappe import _
@@ -709,6 +710,20 @@ class TestPrivateFileAccess(FrappeTestCase):
 			frappe.set_user(user)
 			file = frappe.get_doc(doctype="File", file_url=private_file.file_url)
 			self.assertRaises(frappe.PermissionError, file.insert, ignore_permissions=True)
+
+	def test_file_url_change_permission(self):
+		private_file = self.make_private_file()
+
+		frappe.set_user(self.other_user)
+		other = frappe.get_doc(
+			doctype="File", file_url="https://example.com/x.pdf", file_name="x.pdf", is_private=1
+		)
+		# skip the request that checks whether the remote file exists
+		with patch.object(type(other), "validate_remote_file"):
+			other.insert()
+
+		other.file_url = private_file.file_url
+		self.assertRaises(frappe.PermissionError, other.save)
 
 
 class TestFileUtils(FrappeTestCase):
