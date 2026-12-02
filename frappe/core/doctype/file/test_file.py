@@ -725,6 +725,22 @@ class TestPrivateFileAccess(FrappeTestCase):
 		other.file_url = private_file.file_url
 		self.assertRaises(frappe.PermissionError, other.save)
 
+	def test_dot_segment_cannot_bypass_private_file_access(self):
+		private_file = self.make_private_file()
+		name = private_file.file_url.rsplit("/", 1)[1]
+
+		frappe.set_user(self.other_user)
+		for file_url in (f"/private/files/./{name}", f"/private/files/{name.replace('.', '%2E')}"):
+			file = frappe.get_doc(doctype="File", file_url=file_url)
+			self.assertRaises(frappe.PermissionError, file.insert)
+
+	def test_file_url_is_normalised(self):
+		for messy in ("/private/files/./a.txt", "/private/files/.//a.txt", "/private/files/foo/../a.txt"):
+			file = frappe.new_doc("File")
+			file.file_url = messy
+			file.normalize_file_url()
+			self.assertEqual(file.file_url, "/private/files/a.txt")
+
 
 class TestFileUtils(FrappeTestCase):
 	def test_extract_images_from_doc(self):
