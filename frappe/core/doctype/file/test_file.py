@@ -735,11 +735,16 @@ class TestPrivateFileAccess(FrappeTestCase):
 			self.assertRaises(frappe.PermissionError, file.insert)
 
 	def test_file_url_is_normalised(self):
-		for messy in ("/private/files/./a.txt", "/private/files/.//a.txt", "/private/files/foo/../a.txt"):
+		for messy in ("/private/files/./a.txt", "/private/files/.//a.txt"):
 			file = frappe.new_doc("File")
 			file.file_url = messy
 			file.normalize_file_url()
 			self.assertEqual(file.file_url, "/private/files/a.txt")
+
+		for file_url in ("/private/files/foo/../a.txt", "/files/../../private/files/a.txt"):
+			file = frappe.new_doc("File")
+			file.file_url = file_url
+			self.assertRaisesRegex(frappe.ValidationError, "File URL", file.normalize_file_url)
 
 
 class TestFileUtils(FrappeTestCase):
