@@ -917,6 +917,25 @@ class TestFilePermission(FrappeTestCase):
 			self.assertPermissions(unattached, user, read=True, write=False)
 			self.assertPermissions(attached, user, read=True, write=False)
 
+	def test_attachment_change_checks_stored_record(self):
+		file = self.make_file(is_private=1, attached_to_doctype="ToDo", attached_to_name=self.todo.name)
+		target = frappe.get_doc(doctype="ToDo", description="test").insert()
+		frappe.share.add("ToDo", target.name, self.desk_user, write=1)
+
+		self.addCleanup(frappe.set_user, "Administrator")
+		frappe.set_user(self.desk_user)
+		self.assertTrue(target.has_permission("write"))
+
+		file = frappe.get_doc("File", file.name)
+		file.attached_to_name = target.name
+		self.assertRaises(frappe.PermissionError, file.save)
+
+		# a user may still attach their own file to a document
+		own_file = self.make_file(is_private=1)
+		own_file.update({"attached_to_doctype": "ToDo", "attached_to_name": target.name})
+		own_file.save()
+		self.assertEqual(frappe.db.get_value("File", own_file.name, "attached_to_name"), target.name)
+
 	def test_move_file_between_folders_of_another_user(self):
 		folder = frappe.get_doc(
 			doctype="File", file_name=frappe.generate_hash(length=10), is_folder=1, folder="Home"
