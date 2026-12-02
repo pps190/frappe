@@ -18,6 +18,7 @@ from frappe.core.api.file import (
 	move_file,
 	unzip_file,
 )
+from frappe.core.doctype.file.file import has_permission
 from frappe.exceptions import ValidationError
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import get_files_path, get_url
@@ -806,6 +807,45 @@ class TestPrivateFileAccess(FrappeTestCase):
 			self.assertRaises(OSError, own_file.save)
 			self.assertTrue(os.path.exists(private_file.get_full_path()))
 			self.assertEqual(frappe.db.get_value("File", private_file.name, "is_private"), 1)
+
+	def get_attachments(self, user):
+		return frappe.get_all(
+			"File",
+			filters={"attached_to_doctype": "User", "attached_to_name": user},
+			fields=["file_url", "is_private"],
+		)
+
+	def test_attach_field_with_private_file_of_another_user(self):
+		private_file = self.make_private_file()
+
+		frappe.set_user(self.other_user)
+		user = frappe.get_doc("User", self.other_user)
+		user.user_image = private_file.file_url
+		user.save(ignore_permissions=True)
+
+		self.assertEqual(self.get_attachments(self.other_user), [])
+		self.assertFalse(has_permission(frappe.get_doc("File", private_file.name), "read"))
+
+	def test_attach_field_with_own_private_file(self):
+		private_file = self.make_private_file()
+
+		user = frappe.get_doc("User", self.owner_user)
+		user.user_image = private_file.file_url
+		user.save(ignore_permissions=True)
+
+		attached = {"file_url": private_file.file_url, "is_private": 1}
+		self.assertEqual(self.get_attachments(self.owner_user), [attached])
+
+		# a file that is attached elsewhere gets a second record, which stays private
+		todo = frappe.get_doc(doctype="ToDo", description="test").insert(ignore_permissions=True)
+		frappe.db.set_value(
+			"File", private_file.name, {"attached_to_doctype": "ToDo", "attached_to_name": todo.name}
+		)
+		user.user_image = None
+		user.save(ignore_permissions=True)
+		user.user_image = private_file.file_url
+		user.save(ignore_permissions=True)
+		self.assertEqual(self.get_attachments(self.owner_user), [attached])
 
 	def test_folder_cannot_have_file_url(self):
 		folder = frappe.get_doc(
