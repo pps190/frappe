@@ -850,6 +850,18 @@ class TestPrivateFileAccess(FrappeTestCase):
 		self.assertEqual(self.get_attachments(self.other_user), [])
 		self.assertFalse(has_permission(frappe.get_doc("File", private_file.name), "read"))
 
+	def test_failed_attach_shows_no_message_on_save(self):
+		private_file = self.make_private_file()
+
+		frappe.set_user(self.other_user)
+		user = frappe.get_doc("User", self.other_user)
+		user.user_image = private_file.file_url
+		frappe.clear_messages()
+		user.save(ignore_permissions=True)
+
+		self.assertEqual(self.get_attachments(self.other_user), [])
+		self.assertFalse(frappe.message_log)
+
 	def test_attach_field_with_own_private_file(self):
 		private_file = self.make_private_file()
 
