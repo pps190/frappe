@@ -224,8 +224,9 @@ class File(Document):
 			frappe.throw(_("The fieldname you've specified in Attached To Field is invalid"))
 
 	def after_rename(self, *args, **kwargs):
+		# the rename was permission-checked, its contents only follow the new folder name
 		for successor in self.get_successors():
-			setup_folder_path(successor, self.name)
+			setup_folder_path(successor, self.name, ignore_permissions=True)
 
 	def on_trash(self):
 		if self.is_home_folder or self.is_attachments_folder:
@@ -275,7 +276,8 @@ class File(Document):
 			return
 
 		base_path = os.path.realpath(get_files_path(is_private=self.is_private))
-		if not os.path.realpath(self.get_full_path()).startswith(base_path):
+		file_path = os.path.realpath(self.get_full_path())
+		if os.path.commonpath((base_path, file_path)) != base_path:
 			frappe.throw(
 				_("The File URL you've entered is incorrect"),
 				title=_("Invalid File URL"),
