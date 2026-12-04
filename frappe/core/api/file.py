@@ -1,6 +1,7 @@
 import json
 
 import frappe
+from frappe import _
 from frappe.core.doctype.file.file import File, setup_folder_path
 from frappe.utils import cint, cstr
 
@@ -109,6 +110,12 @@ def move_file(file_list: list[File], new_parent: str, old_parent: str) -> None:
 	if isinstance(file_list, str):
 		file_list = json.loads(file_list)
 
+	# only folders are saved below, without a permission check
+	for folder in (old_parent, new_parent):
+		if not frappe.db.get_value("File", folder, "is_folder"):
+			frappe.throw(_("{0} is not a folder").format(folder))
+
+	# will check for permission on each file & update parent
 	for file_obj in file_list:
 		setup_folder_path(file_obj.get("name"), new_parent)
 
