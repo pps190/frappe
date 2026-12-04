@@ -953,10 +953,18 @@ class TestSaveFile(FrappeTestCase):
 		self.assertEqual(len(self.get_files_on_disk()), 2)
 
 	def test_empty_content(self):
+		file_urls = set()
 		for _i in range(2):
 			file = save_file(self.file_name, b"", None, None, is_private=1)
 			self.assertTrue(file.file_url.startswith("/private/files/"))
 			self.assertEqual(os.path.getsize(file.get_full_path()), 0)
+			file_urls.add(file.file_url)
+
+		# each empty file written to disk is the one its File points at
+		self.assertEqual(len(file_urls), 2)
+		self.assertEqual(
+			sorted(file_urls), sorted(f"/private/files/{name}" for _p, name in self.get_files_on_disk())
+		)
 
 	def test_decode_and_attached_fields(self):
 		todo = frappe.get_doc(doctype="ToDo", description="test").insert()
@@ -1070,6 +1078,37 @@ class TestFilePermission(FrappeTestCase):
 			frappe.PermissionError, move_file, [{"name": other_file.name}], folder.name, "Home"
 		)
 
+	def test_move_file_only_saves_folders(self):
+		private_file = self.make_file(is_private=1)
+		modified = frappe.db.get_value("File", private_file.name, "modified")
+
+		self.addCleanup(frappe.set_user, "Administrator")
+		for user in (self.website_user, self.desk_user):
+			frappe.set_user(user)
+			for old_parent, new_parent in ((private_file.name, "Home"), ("Home", private_file.name)):
+				self.assertRaises(
+					frappe.ValidationError, move_file, "[]", new_parent=new_parent, old_parent=old_parent
+				)
+		frappe.set_user("Administrator")
+		self.assertEqual(frappe.db.get_value("File", private_file.name, "modified"), modified)
+
+	def test_move_folder_with_file_of_another_user(self):
+		self.addCleanup(frappe.set_user, "Administrator")
+		frappe.set_user(self.desk_user)
+		folder = create_new_folder(frappe.generate_hash(length=10), "Home")
+		target = create_new_folder(frappe.generate_hash(length=10), "Home")
+
+		frappe.set_user("Administrator")
+		other_file = self.make_file(folder=folder.name)
+
+		# renaming the folder moves its contents, the user may not change them directly
+		frappe.set_user(self.desk_user)
+		self.assertFalse(has_permission(other_file, "write"))
+		move_file([{"name": folder.name}], target.name, "Home")
+		new_folder = f"{target.name}/{folder.file_name}"
+		self.assertTrue(frappe.db.exists("File", new_folder))
+		self.assertEqual(frappe.db.get_value("File", other_file.name, "folder"), new_folder)
+
 	def test_query_conditions_combine_with_other_hooks(self):
 		conditions = get_permission_query_conditions(self.desk_user)
 		public_file = self.make_file()
@@ -1077,6 +1116,41 @@ class TestFilePermission(FrappeTestCase):
 			f"select name from `tabFile` where name = %s and {conditions} and 1 = 0", public_file.name
 		)
 		self.assertFalse(files)
+
+
+class TestFilePathBounds(FrappeTestCase):
+	"""A file path must stay inside the files folder, not a folder whose name starts with it."""
+
+	def setUp(self):
+		files_path = os.path.realpath(get_files_path(is_private=1))
+		self.sibling = f"{files_path}_{frappe.generate_hash(length=10)}"
+		os.mkdir(self.sibling)
+		with open(os.path.join(self.sibling, "secret.txt"), "w") as f:
+			f.write("secret")
+		self.link_name = frappe.generate_hash(length=10)
+		os.symlink(self.sibling, os.path.join(files_path, self.link_name))
+
+	def tearDown(self):
+		os.unlink(get_files_path(self.link_name, is_private=1))
+		shutil.rmtree(self.sibling)
+		frappe.db.rollback()
+
+	def test_file_url_in_sibling_folder(self):
+		file = frappe.get_doc(
+			doctype="File", file_name=f"{self.link_name}.txt", content="test", is_private=1
+		).insert()
+		file.file_url = f"/private/files/{self.link_name}/secret.txt"
+		self.assertRaisesRegex(ValidationError, "The File URL you've entered is incorrect", file.save)
+
+	def test_get_file_path_in_sibling_folder(self):
+		from frappe.utils.file_manager import get_file_path
+
+		self.assertRaisesRegex(
+			ValidationError,
+			"Cannot access file path",
+			get_file_path,
+			f"/private/files/{self.link_name}/secret.txt",
+		)
 
 
 class TestFileUtils(FrappeTestCase):
