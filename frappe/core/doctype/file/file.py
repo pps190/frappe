@@ -144,20 +144,27 @@ class File(Document):
 		if not self.file_url:
 			return
 
-		if ".." in self.file_url.split("/"):
+		site_url = self.get_site_url_prefix()
+		url = self.file_url[len(site_url) :]
+		if ".." in url.split("/"):
 			frappe.throw(_("The File URL you've entered is incorrect"), title=_("Invalid File URL"))
 
-		if self.is_remote_file:
+		if not site_url and self.is_remote_file:
 			return
 
 		for prefix in ("/private/files/", "/files/"):
-			if not self.file_url.startswith(prefix):
+			if not url.startswith(prefix):
 				continue
-			name = posixpath.normpath("/" + self.file_url[len(prefix) :].lstrip("/")).lstrip("/")
+			name = posixpath.normpath("/" + url[len(prefix) :].lstrip("/")).lstrip("/")
 			if not name or name == ".":
 				frappe.throw(_("The File URL you've entered is incorrect"), title=_("Invalid File URL"))
-			self.file_url = prefix + name
+			self.file_url = site_url + prefix + name
 			return
+
+	def get_site_url_prefix(self) -> str:
+		"""This site's URL if file_url starts with it (it is stripped later), else an empty string."""
+		site_url = get_url()
+		return site_url if self.file_url.startswith(site_url + "/") else ""
 
 	def get_private_file_url(self):
 		"""Return the `/private/files/` URL that `get_full_path` would read, if any."""

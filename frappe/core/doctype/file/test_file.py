@@ -731,10 +731,7 @@ class TestPrivateFileAccess(FrappeTestCase):
 		private_file = self.make_private_file()
 		name = private_file.file_url.rsplit("/", 1)[1]
 
-		frappe.set_user(self.other_user)
-		own_file = frappe.get_doc(
-			doctype="File", file_name="own.txt", content=frappe.generate_hash(), is_private=1
-		).insert()
+		own_file = self.make_own_file()
 
 		for file_url in (f"/private/files/./{name}", f"/private/files/{name.replace('.', '%2E')}"):
 			file = frappe.get_doc(doctype="File", file_url=file_url)
@@ -758,9 +755,11 @@ class TestPrivateFileAccess(FrappeTestCase):
 
 	def make_own_file(self):
 		frappe.set_user(self.other_user)
-		return frappe.get_doc(
+		file = frappe.get_doc(
 			doctype="File", file_name="own.txt", content=frappe.generate_hash(), is_private=1
 		).insert()
+		# tests change the file_url, the inserted doc needs its own to clean up on rollback
+		return frappe.get_doc("File", file.name)
 
 	def test_absolute_url_of_private_file(self):
 		private_file = self.make_private_file()
@@ -778,6 +777,30 @@ class TestPrivateFileAccess(FrappeTestCase):
 		frappe.set_user(self.owner_user)
 		file = frappe.get_doc(doctype="File", file_url=get_url() + private_file.file_url).insert()
 		self.assertEqual((file.file_url, file.is_private), (private_file.file_url, 1))
+
+	def test_site_url_and_update_cannot_bypass_private_file_access(self):
+		private_file = self.make_private_file()
+		name = private_file.file_url.rsplit("/", 1)[1]
+		own_file = self.make_own_file()
+
+		for file_url in (
+			f"{get_url()}/private/files/{name}",
+			f"{get_url()}/private/files/./{name}",
+			f"/private/files/./{name}",
+			f"/private/files/%2e/{name}",
+		):
+			file = frappe.get_doc(doctype="File", file_url=file_url, file_name=name, is_private=1)
+			self.assertRaises(frappe.PermissionError, file.insert)
+
+			own_file.reload()
+			own_file.file_url = file_url
+			self.assertRaises(frappe.PermissionError, own_file.save)
+
+	def test_site_url_is_normalised(self):
+		file = frappe.new_doc("File")
+		file.file_url = f"{get_url()}/private/files/.//a.txt"
+		file.normalize_file_url()
+		self.assertEqual(file.file_url, f"{get_url()}/private/files/a.txt")
 
 	def test_name_of_private_file_without_file_url(self):
 		private_file = self.make_private_file()
