@@ -22,6 +22,7 @@ from frappe.core.doctype.file.file import get_permission_query_conditions, has_p
 from frappe.exceptions import ValidationError
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import get_files_path, get_url
+from frappe.utils.file_manager import save_file
 
 if TYPE_CHECKING:
 	from frappe.core.doctype.file.file import File
@@ -870,6 +871,88 @@ class TestPrivateFileAccess(FrappeTestCase):
 			doctype="File", file_name="folder", is_folder=1, folder="Home", file_url="/private/files/a.txt"
 		)
 		self.assertRaises(frappe.ValidationError, folder.insert)
+
+
+class TestSaveFile(FrappeTestCase):
+	"""`frappe.utils.file_manager.save_file`"""
+
+	def setUp(self):
+		self.file_name = f"{frappe.generate_hash(length=10)}.txt"
+		self.content = frappe.generate_hash().encode()
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+
+	def get_files_on_disk(self):
+		stem = self.file_name.split(".")[0]
+		return [
+			(is_private, file_name)
+			for is_private in (0, 1)
+			for file_name in os.listdir(get_files_path(is_private=is_private))
+			if file_name.startswith(stem)
+		]
+
+	def test_content_is_written_once(self):
+		for is_private in (0, 1):
+			file = save_file(self.file_name, self.content, None, None, is_private=is_private)
+			prefix = "/private/files/" if is_private else "/files/"
+			self.assertEqual(file.file_url, prefix + self.file_name)
+			self.assertEqual((file.file_name, file.is_private), (self.file_name, is_private))
+			self.assertEqual(frappe.get_doc("File", file.name).get_content(), self.content.decode())
+			self.assertEqual(self.get_files_on_disk(), [(is_private, self.file_name)])
+
+			file.delete()
+			self.assertEqual(self.get_files_on_disk(), [])
+
+	def test_nothing_is_left_on_disk_after_rollback(self):
+		save_file(self.file_name, self.content, None, None)
+		frappe.db.rollback()
+		self.assertEqual(self.get_files_on_disk(), [])
+
+	def test_name_in_use_gets_a_suffix(self):
+		first = save_file(self.file_name, self.content, None, None, is_private=1)
+		second = save_file(self.file_name, b"other " + self.content, None, None, is_private=1)
+		self.assertNotEqual(first.file_url, second.file_url)
+		self.assertEqual(first.get_content(), self.content)
+		self.assertEqual(len(self.get_files_on_disk()), 2)
+
+	def test_empty_content(self):
+		for _i in range(2):
+			file = save_file(self.file_name, b"", None, None, is_private=1)
+			self.assertTrue(file.file_url.startswith("/private/files/"))
+			self.assertEqual(os.path.getsize(file.get_full_path()), 0)
+
+	def test_decode_and_attached_fields(self):
+		todo = frappe.get_doc(doctype="ToDo", description="test").insert()
+		encoded = "data:text/plain;base64," + base64.b64encode(self.content).decode()
+		file = save_file(
+			self.file_name, encoded, "ToDo", todo.name, folder="Home", decode=True, df="description"
+		)
+		file = frappe.get_doc("File", file.name)
+		self.assertEqual(file.get_content(), self.content.decode())
+		self.assertEqual(file.file_size, len(self.content))
+		self.assertEqual(
+			(file.attached_to_doctype, file.attached_to_name, file.attached_to_field, file.folder),
+			("ToDo", todo.name, "description", "Home"),
+		)
+
+	def test_same_content_as_private_file_of_another_user(self):
+		private_file = save_file(self.file_name, self.content, None, None, is_private=1)
+
+		user = frappe.get_doc(
+			doctype="User",
+			email=f"{frappe.generate_hash(length=10)}@example.com",
+			first_name="File",
+			send_welcome_email=0,
+		).insert()
+		frappe.set_user(user.name)
+		self.assertFalse(has_permission(private_file, "read"))
+
+		file = save_file("copy.txt", self.content, None, None, is_private=1)
+		self.assertEqual(file.owner, user.name)
+		self.assertEqual(file.file_url, private_file.file_url)
+		self.assertEqual(len(self.get_files_on_disk()), 1)
 
 
 class TestFilePermission(FrappeTestCase):
