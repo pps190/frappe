@@ -1,0 +1,121 @@
+# Copyright (c) 2026, Frappe Technologies Pvt. Ltd. and Contributors
+# License: MIT. See LICENSE
+"""frappe.client.get_count must only count records the user may list."""
+
+import unittest
+
+import frappe
+from frappe.client import get_count
+
+TAG = "GETCOUNTPERM"
+USER_A = "getcount-perm-a@example.com"
+USER_B = "getcount-perm-b@example.com"
+
+
+def _make_user(email, user_type="System User"):
+	if frappe.db.exists("User", email):
+		return
+	user = frappe.get_doc(
+		{
+			"doctype": "User",
+			"email": email,
+			"first_name": f"{TAG} {email.split('@')[0]}",
+			"user_type": user_type,
+			"send_welcome_email": 0,
+		}
+	)
+	user.flags.ignore_permissions = True
+	user.insert()
+
+
+class TestClientGetCount(unittest.TestCase):
+	"""Everything runs inside one transaction that is rolled back in tearDown."""
+
+	def setUp(self):
+		frappe.set_user("Administrator")
+		_make_user(USER_A)
+		_make_user(USER_B)
+
+		# ToDo: non-managers only see ToDos allocated to / assigned by them
+		self.todo_b = frappe.get_doc(
+			{"doctype": "ToDo", "description": f"{TAG} secret 1HGCM82633A", "allocated_to": USER_B}
+		).insert(ignore_permissions=True)
+
+		# Note: private notes are visible to their owner only; seen_by is a child table
+		frappe.set_user(USER_B)
+		self.note_b = frappe.get_doc(
+			{
+				"doctype": "Note",
+				"title": f"{TAG} private note",
+				"public": 0,
+				"content": "x",
+				"seen_by": [{"user": USER_B}],
+			}
+		).insert(ignore_permissions=True)
+		frappe.set_user("Administrator")
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+
+	def test_filter_cannot_probe_records_of_others(self):
+		probe = [["description", "like", f"{TAG} secret 1HG%"]]
+
+		frappe.set_user(USER_A)
+		self.assertEqual(get_count("ToDo", filters=probe), 0)
+		self.assertEqual(get_count("ToDo", filters={"name": self.todo_b.name}), 0)
+
+		frappe.set_user(USER_B)
+		self.assertEqual(get_count("ToDo", filters=probe), 1)
+
+	def test_json_filters_and_distinct(self):
+		probe = frappe.as_json([["description", "like", f"{TAG} secret%"]])
+		frappe.set_user(USER_A)
+		self.assertEqual(get_count("ToDo", filters=probe, distinct="1"), 0)
+		frappe.set_user(USER_B)
+		self.assertEqual(get_count("ToDo", filters=probe, distinct="1"), 1)
+
+	def test_unrestricted_users_get_the_raw_count(self):
+		filters = {"description": ["like", f"{TAG}%"]}
+		raw = frappe.db.count("ToDo", filters)
+		self.assertEqual(raw, 1)
+		self.assertEqual(get_count("ToDo", filters=filters), raw)  # Administrator
+
+		# a System Manager is not restricted on ToDo
+		frappe.get_doc("User", USER_A).add_roles("System Manager")
+		frappe.set_user(USER_A)
+		self.assertEqual(get_count("ToDo", filters=filters), raw)
+		self.assertEqual(get_count("ToDo"), frappe.db.count("ToDo"))
+
+	def test_cache_is_per_user(self):
+		frappe.set_user(USER_A)
+		frappe.cache().delete_value(f"doctype:count:Note:{USER_A}")
+		frappe.cache().delete_value(f"doctype:count:Note:{USER_B}")
+		count_a = get_count("Note", cache=1)
+		frappe.set_user(USER_B)
+		count_b = get_count("Note", cache=1)
+		self.assertEqual(count_b, count_a + 1)  # B also sees the private note
+		self.assertEqual(get_count("Note", cache=1), count_b)  # served from cache
+		frappe.cache().delete_value(f"doctype:count:Note:{USER_A}")
+		frappe.cache().delete_value(f"doctype:count:Note:{USER_B}")
+
+	def test_child_table_needs_parent(self):
+		frappe.set_user(USER_A)
+		self.assertRaises(frappe.PermissionError, get_count, "Note Seen By")
+		# a parent that does not hold this child table
+		self.assertRaises(frappe.PermissionError, get_count, "Note Seen By", parent="ToDo")
+
+	def test_child_rows_of_unreadable_parents_are_not_counted(self):
+		filters = {"parent": self.note_b.name}
+
+		frappe.set_user(USER_A)
+		self.assertEqual(get_count("Note Seen By", filters=filters, parent="Note"), 0)
+		self.assertEqual(
+			get_count("Note Seen By", filters={"user": ["like", "getcount-perm-b%"]}, parent="Note"), 0
+		)
+
+		frappe.set_user(USER_B)
+		self.assertEqual(get_count("Note Seen By", filters=filters, parent="Note"), 1)
+
+		frappe.set_user("Administrator")
+		self.assertEqual(get_count("Note Seen By", filters=filters, parent="Note"), 1)
