@@ -67,8 +67,93 @@ def get_list(
 
 
 @frappe.whitelist()
-def get_count(doctype, filters=None, debug=False, cache=False):
-	return frappe.db.count(doctype, get_safe_filters(filters), debug, cache)
+def get_count(doctype, filters=None, debug=False, cache=False, parent=None, distinct=False):
+	"""Returns the number of records of `doctype` matching `filters` that the user may read.
+
+	The count goes through the same permission layer as `get_list` (role permissions, user
+	permissions, `permission_query_conditions` hooks, shares), so a filter can never reveal
+	anything about records the user cannot list. Child tables need `parent` and only count
+	rows whose parent document the user may read.
+
+	:param doctype: DocType to be counted
+	:param filters: filter list / dict
+	:param cache: cache the unfiltered count (per user) for a day
+	:param parent: parent DocType when counting a child table
+	:param distinct: count distinct names"""
+	filters = get_safe_filters(filters)
+	cache = frappe.utils.sbool(cache)
+	distinct = frappe.utils.sbool(distinct)
+	debug = frappe.utils.sbool(debug)
+
+	if frappe.session.user == "Administrator":
+		# unrestricted: keep the exact legacy query (and its shared cache key)
+		return frappe.db.count(doctype, filters, debug, cache)
+
+	cache_key = f"doctype:count:{doctype}:{frappe.session.user}"
+	if cache and not filters:
+		cached = frappe.cache().get_value(cache_key)
+		if cached is not None:
+			return cached
+
+	if frappe.is_table(doctype):
+		check_parent_permission(parent, doctype)
+		count = _get_permitted_child_count(doctype, parent, filters, distinct, debug)
+	elif is_virtual_doctype(doctype):
+		if not frappe.has_permission(doctype, "read"):
+			frappe.throw(_("No permission for {0}").format(_(doctype)), frappe.PermissionError)
+		count = frappe.db.count(doctype, filters, debug)
+	else:
+		distinct_sql = "distinct " if distinct else ""
+		count = frappe.get_list(
+			doctype,
+			filters=filters,
+			fields=[f"count({distinct_sql}`tab{doctype}`.`name`) as total_count"],
+			order_by=None,
+			limit_page_length=None,
+			debug=debug,
+			as_list=True,
+		)[0][0]
+
+	if cache and not filters:
+		frappe.cache().set_value(cache_key, count, expires_in_sec=86400)
+	return count
+
+
+def _get_permitted_child_count(doctype, parent, filters, distinct, debug):
+	"""Count child rows the user may read: the child query (with the caller's filters) restricted
+	to rows of `parent` documents that pass the parent's list permissions."""
+	from frappe.model.db_query import DatabaseQuery
+
+	distinct_sql = "distinct " if distinct else ""
+	parent_conditions = DatabaseQuery(parent).build_match_conditions()
+	if not parent_conditions:
+		# no row-level restriction on the parent: plain permission-checked child count
+		return frappe.get_list(
+			doctype,
+			filters=filters,
+			fields=[f"count({distinct_sql}`tab{doctype}`.`name`) as total_count"],
+			parent_doctype=parent,
+			order_by=None,
+			limit_page_length=None,
+			debug=debug,
+			as_list=True,
+		)[0][0]
+
+	child_query = frappe.get_list(
+		doctype,
+		filters=filters,
+		fields=[f"`tab{doctype}`.`name`", f"`tab{doctype}`.`parent`", f"`tab{doctype}`.`parenttype`"],
+		parent_doctype=parent,
+		order_by=None,
+		limit_page_length=None,
+		run=False,
+	)
+	return frappe.db.sql(
+		f"""select count({distinct_sql}child.name) from ({child_query}) child
+		where child.parenttype = {frappe.db.escape(parent, percent=False)}
+		and child.parent in (select `tab{parent}`.`name` from `tab{parent}` where {parent_conditions})""",
+		debug=debug,
+	)[0][0]
 
 
 @frappe.whitelist()
