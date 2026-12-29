@@ -2,16 +2,19 @@
 # License: MIT. See LICENSE
 
 import calendar
+from collections import defaultdict
 from datetime import timedelta
 
 import frappe
 from frappe import _
 from frappe.desk.query_report import build_xlsx_data
 from frappe.model.document import Document
+from frappe.model.meta import get_field_currency, get_field_precision
 from frappe.model.naming import append_number_if_name_exists
 from frappe.utils import (
 	add_to_date,
 	cint,
+	fmt_money,
 	format_time,
 	get_link_to_form,
 	get_url_to_report,
@@ -121,7 +124,7 @@ class AutoEmailReport(Document):
 			return None
 
 		if self.format == "HTML":
-			columns, data = make_links(columns, data)
+			columns, data = make_links(columns, data, report.flags.has_total_row)
 			columns = update_field_types(columns)
 			return self.get_html_table(columns, data)
 
@@ -269,8 +272,14 @@ def send_monthly():
 		frappe.get_doc("Auto Email Report", report.name).send()
 
 
-def make_links(columns, data):
-	for row in data:
+def make_links(columns, data, has_total_row=False):
+	"""Replace links and amounts in the rows by what the email shows.
+
+	`has_total_row`: the last row is the total of the others. Its amounts have a currency only if all rows with an
+	amount in that column use the same one."""
+	currencies = defaultdict(set)
+	for i, row in enumerate(data):
+		is_total_row = has_total_row and i == len(data) - 1
 		doc_name = row.get("name")
 		# Links below replace values that a currency may be read from
 		values = dict(row)
@@ -285,11 +294,24 @@ def make_links(columns, data):
 				if col.options and row.get(col.options):
 					row[col.fieldname] = get_link_to_form(row[col.options], row[col.fieldname])
 			elif col.fieldtype == "Currency":
+				used = currencies[col.fieldname]
+				if is_total_row:
+					row[col.fieldname] = fmt_money(
+						row[col.fieldname],
+						precision=get_field_precision(col),
+						currency=next(iter(used)) if len(used) == 1 else None,
+					)
+					continue
+
 				doc = frappe.get_doc(col.parent, doc_name) if doc_name and col.get("parent") else None
 				# Pass the Document to get the currency based on docfield option
-				row[col.fieldname] = frappe.format_value(
-					row[col.fieldname], col, doc=doc, currency=get_row_currency(col, values)
+				currency = (
+					get_row_currency(col, values)
+					or get_field_currency(col, doc)
+					or frappe.db.get_default("currency")
 				)
+				used.add(currency)
+				row[col.fieldname] = frappe.format_value(row[col.fieldname], col, doc=doc, currency=currency)
 	return columns, data
 
 
