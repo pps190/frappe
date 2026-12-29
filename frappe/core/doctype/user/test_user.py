@@ -3,6 +3,7 @@
 import json
 import time
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 import frappe
 import frappe.exceptions
@@ -17,7 +18,7 @@ from frappe.core.doctype.user.user import (
 from frappe.desk.notifications import extract_mentions
 from frappe.frappeclient import FrappeClient
 from frappe.model.delete_doc import delete_doc
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests.utils import FrappeTestCase, change_settings
 from frappe.utils import get_url
 
 user_module = frappe.core.doctype.user.user
@@ -32,10 +33,14 @@ class TestUser(FrappeTestCase):
 		frappe.db.set_single_value("System Settings", "password_reset_limit", 3)
 		frappe.set_user("Administrator")
 
+	@staticmethod
+	def reset_password(user) -> str:
+		link = user.reset_password()
+		return parse_qs(urlparse(link).query)["key"][0]
+
 	def test_user_type(self):
-		new_user = frappe.get_doc(
-			dict(doctype="User", email="test-for-type@example.com", first_name="Tester")
-		).insert(ignore_if_duplicate=True)
+		user_id = frappe.generate_hash() + "@example.com"
+		new_user = frappe.get_doc(doctype="User", email=user_id, first_name="Tester").insert()
 		self.assertEqual(new_user.user_type, "Website User")
 
 		# social login userid for frappe
@@ -273,11 +278,8 @@ class TestUser(FrappeTestCase):
 		"""
 		self.assertListEqual(extract_mentions(comment), ["test@example.com", "test1@example.com"])
 
+	@change_settings("System Settings", commit=True, password_reset_limit=1)
 	def test_rate_limiting_for_reset_password(self):
-		# Allow only one reset request for a day
-		frappe.db.set_single_value("System Settings", "password_reset_limit", 1)
-		frappe.db.commit()
-
 		url = get_url()
 		data = {"cmd": "frappe.core.doctype.user.user.reset_password", "user": "test@test.com"}
 
@@ -357,6 +359,7 @@ class TestUser(FrappeTestCase):
 				"/signup",
 			)
 
+	@change_settings("System Settings", password_reset_limit=6)
 	def test_reset_password(self):
 		from frappe.auth import CookieManager, LoginManager
 		from frappe.utils import set_request
@@ -369,12 +372,11 @@ class TestUser(FrappeTestCase):
 		frappe.local.login_manager = LoginManager()
 		# used by rate limiter when calling reset_password
 		frappe.local.request_ip = "127.0.0.69"
-		frappe.db.set_single_value("System Settings", "password_reset_limit", 6)
 
 		frappe.set_user("testpassword@example.com")
 		test_user = frappe.get_doc("User", "testpassword@example.com")
-		test_user.reset_password()
-		self.assertEqual(update_password(new_password, key=test_user.reset_password_key), "/app")
+		key = self.reset_password(test_user)
+		self.assertEqual(update_password(new_password, key=key), "/app")
 		self.assertEqual(
 			update_password(new_password, key="wrong_key"),
 			"The reset password link has either been used before or is invalid",
@@ -419,7 +421,9 @@ class TestUser(FrappeTestCase):
 			test_user = frappe.get_doc("User", "test2@example.com")
 			self.assertEqual(reset_password(user="test2@example.com"), None)
 			test_user.reload()
-			self.assertEqual(update_password(new_password, key=test_user.reset_password_key), "/")
+			link = sendmail.call_args_list[0].kwargs["args"]["link"]
+			key = parse_qs(urlparse(link).query)["key"][0]
+			self.assertEqual(update_password(new_password, key=key), "/")
 			update_password(old_password, old_password=new_password)
 			self.assertEqual(
 				json.loads(frappe.message_log[0]).get("message"),
@@ -445,18 +449,98 @@ class TestUser(FrappeTestCase):
 			sorted(m.get("module_name") for m in get_modules_from_all_apps()),
 		)
 
+	@change_settings("System Settings", reset_password_link_expiry_duration=1)
 	def test_reset_password_link_expiry(self):
 		new_password = "new_password"
-		# set the reset password expiry to 1 second
-		frappe.db.set_single_value("System Settings", "reset_password_link_expiry_duration", 1)
 		frappe.set_user("testpassword@example.com")
 		test_user = frappe.get_doc("User", "testpassword@example.com")
-		test_user.reset_password()
-		time.sleep(1)  # sleep for 1 sec to expire the reset link
+		key = self.reset_password(test_user)
+		time.sleep(1)
+
 		self.assertEqual(
-			update_password(new_password, key=test_user.reset_password_key),
+			update_password(new_password, key=key),
 			"The reset password link has been expired",
 		)
+
+	def test_custom_user_permissions_move_from_all_to_desk_user(self):
+		from frappe.patches.v14_0.limit_user_select_to_desk_users import execute
+		from frappe.permissions import setup_custom_perms
+
+		def roles_with_select():
+			return frappe.get_all(
+				"Custom DocPerm",
+				filters={"parent": "User", "permlevel": 0, "read": 0, "select": 1},
+				pluck="role",
+			)
+
+		self.addCleanup(frappe.clear_cache, doctype="User")
+		self.addCleanup(frappe.db.rollback)
+		setup_custom_perms("User")
+		frappe.db.delete("Custom DocPerm", {"parent": "User", "role": ("in", ("All", "Desk User"))})
+		frappe.get_doc(
+			doctype="Custom DocPerm",
+			parent="User",
+			parenttype="DocType",
+			parentfield="permissions",
+			role="All",
+			permlevel=0,
+			select=1,
+			read=0,
+		).insert(ignore_permissions=True)
+
+		# the second run must change nothing
+		for _ in range(2):
+			execute()
+			self.assertNotIn("All", roles_with_select())
+			self.assertEqual(roles_with_select().count("Desk User"), 1)
+
+		website_user = frappe.db.get_value("User", {"user_type": "Website User", "name": ("!=", "Guest")})
+		system_user = frappe.db.get_value(
+			"User", {"user_type": "System User", "name": ("!=", "Administrator")}
+		)
+		self.assertNotIn(system_user, self.list_users(website_user))
+		self.assertIn(website_user, self.list_users(system_user))
+
+	def test_user_link_search(self):
+		from frappe.desk.search import search_link
+
+		def search(user, txt, filters=None):
+			with self.set_user(user):
+				frappe.session.data.user_type = frappe.db.get_value("User", user, "user_type")
+				search_link("User", txt, filters=filters)
+				return [row["value"] for row in frappe.response.pop("results")]
+
+		def new_user(user_type, role):
+			return (
+				frappe.get_doc(
+					doctype="User",
+					email=f"{frappe.generate_hash(length=10)}@example.com",
+					first_name="Linksearch",
+					last_name=user_type,
+					send_welcome_email=0,
+					roles=[{"role": role}],
+				)
+				.insert()
+				.name
+			)
+
+		self.addCleanup(frappe.db.rollback)
+		staff = new_user("Staff", "System Manager")
+		website_user = new_user("Website", "Customer")
+
+		# only system users unless the caller asks for all of them
+		self.assertEqual(search(staff, "Linksearch"), [staff])
+		self.assertEqual(search(staff, "Linksearch Staff"), [staff])
+		self.assertCountEqual(search(staff, "Linksearch", {"ignore_user_type": 1}), [staff, website_user])
+
+		self.assertEqual(search(website_user, "Linksearch"), [])
+
+	def list_users(self, user):
+		with self.set_user(user):
+			try:
+				return frappe.get_list("User", pluck="name", limit=0)
+			except frappe.PermissionError:
+				return []
 
 
 def delete_contact(user):
