@@ -272,6 +272,8 @@ def send_monthly():
 def make_links(columns, data):
 	for row in data:
 		doc_name = row.get("name")
+		# Links below replace values that a currency may be read from
+		values = dict(row)
 		for col in columns:
 			if not row.get(col.fieldname):
 				continue
@@ -285,8 +287,24 @@ def make_links(columns, data):
 			elif col.fieldtype == "Currency":
 				doc = frappe.get_doc(col.parent, doc_name) if doc_name and col.get("parent") else None
 				# Pass the Document to get the currency based on docfield option
-				row[col.fieldname] = frappe.format_value(row[col.fieldname], col, doc=doc)
+				row[col.fieldname] = frappe.format_value(
+					row[col.fieldname], col, doc=doc, currency=get_row_currency(col, values)
+				)
 	return columns, data
+
+
+def get_row_currency(col, row):
+	"""Return the currency that the options of a Currency column point to in this row, if any.
+
+	The row can't be passed as `doc` instead: get_field_currency caches by doctype and name, which report
+	rows don't have, so every row would get the currency of the first one."""
+	options = col.get("options") or ""
+	if ":" not in options:
+		return row.get(options)
+
+	parts = options.split(":")
+	if len(parts) == 3 and row.get(parts[1]):
+		return frappe.get_cached_value(parts[0], row.get(parts[1]), parts[2])
 
 
 def update_field_types(columns):
