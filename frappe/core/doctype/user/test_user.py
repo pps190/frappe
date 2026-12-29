@@ -501,6 +501,40 @@ class TestUser(FrappeTestCase):
 		self.assertNotIn(system_user, self.list_users(website_user))
 		self.assertIn(website_user, self.list_users(system_user))
 
+	def test_user_link_search(self):
+		from frappe.desk.search import search_link
+
+		def search(user, txt, filters=None):
+			with self.set_user(user):
+				frappe.session.data.user_type = frappe.db.get_value("User", user, "user_type")
+				search_link("User", txt, filters=filters)
+				return [row["value"] for row in frappe.response.pop("results")]
+
+		def new_user(user_type, role):
+			return (
+				frappe.get_doc(
+					doctype="User",
+					email=f"{frappe.generate_hash(length=10)}@example.com",
+					first_name="Linksearch",
+					last_name=user_type,
+					send_welcome_email=0,
+					roles=[{"role": role}],
+				)
+				.insert()
+				.name
+			)
+
+		self.addCleanup(frappe.db.rollback)
+		staff = new_user("Staff", "System Manager")
+		website_user = new_user("Website", "Customer")
+
+		# only system users unless the caller asks for all of them
+		self.assertEqual(search(staff, "Linksearch"), [staff])
+		self.assertEqual(search(staff, "Linksearch Staff"), [staff])
+		self.assertCountEqual(search(staff, "Linksearch", {"ignore_user_type": 1}), [staff, website_user])
+
+		self.assertEqual(search(website_user, "Linksearch"), [])
+
 	def list_users(self, user):
 		with self.set_user(user):
 			try:

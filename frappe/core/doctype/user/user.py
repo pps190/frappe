@@ -955,14 +955,14 @@ def user_query(doctype, txt, searchfield, start, page_len, filters):
 	# Check if we have a search term, and decide the filters depending on the search term
 	or_filters = [[searchfield, "like", f"%{txt}%"]]
 	if "name" in searchfield:
-		or_filters += [[field, "like", f"%{txt}%"] for field in ("first_name", "middle_name", "last_name")]
+		or_filters += [
+			[field, "like", f"%{txt}%"] for field in ("first_name", "middle_name", "last_name", "full_name")
+		]
 
-	if filters:
-		if not (filters.get("ignore_user_type") and frappe.session.data.user_type == "System User"):
-			list_filters["user_type"] = ["!=", "Website User"]
-
-		filters.pop("ignore_user_type", None)
-		list_filters.update(filters)
+	filters = filters or {}
+	if not (filters.pop("ignore_user_type", None) and frappe.session.data.user_type == "System User"):
+		list_filters["user_type"] = ["!=", "Website User"]
+	list_filters.update(filters)
 
 	return frappe.get_list(
 		doctype,
