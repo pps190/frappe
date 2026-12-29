@@ -462,6 +462,52 @@ class TestUser(FrappeTestCase):
 			"The reset password link has been expired",
 		)
 
+	def test_custom_user_permissions_move_from_all_to_desk_user(self):
+		from frappe.patches.v14_0.limit_user_select_to_desk_users import execute
+		from frappe.permissions import setup_custom_perms
+
+		def roles_with_select():
+			return frappe.get_all(
+				"Custom DocPerm",
+				filters={"parent": "User", "permlevel": 0, "read": 0, "select": 1},
+				pluck="role",
+			)
+
+		self.addCleanup(frappe.clear_cache, doctype="User")
+		self.addCleanup(frappe.db.rollback)
+		setup_custom_perms("User")
+		frappe.db.delete("Custom DocPerm", {"parent": "User", "role": ("in", ("All", "Desk User"))})
+		frappe.get_doc(
+			doctype="Custom DocPerm",
+			parent="User",
+			parenttype="DocType",
+			parentfield="permissions",
+			role="All",
+			permlevel=0,
+			select=1,
+			read=0,
+		).insert(ignore_permissions=True)
+
+		# the second run must change nothing
+		for _ in range(2):
+			execute()
+			self.assertNotIn("All", roles_with_select())
+			self.assertEqual(roles_with_select().count("Desk User"), 1)
+
+		website_user = frappe.db.get_value("User", {"user_type": "Website User", "name": ("!=", "Guest")})
+		system_user = frappe.db.get_value(
+			"User", {"user_type": "System User", "name": ("!=", "Administrator")}
+		)
+		self.assertNotIn(system_user, self.list_users(website_user))
+		self.assertIn(website_user, self.list_users(system_user))
+
+	def list_users(self, user):
+		with self.set_user(user):
+			try:
+				return frappe.get_list("User", pluck="name", limit=0)
+			except frappe.PermissionError:
+				return []
+
 
 def delete_contact(user):
 	frappe.db.delete("Contact", {"email_id": user})
