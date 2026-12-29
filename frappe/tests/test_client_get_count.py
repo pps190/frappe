@@ -101,15 +101,15 @@ class TestClientGetCount(unittest.TestCase):
 
 	def test_cache_is_per_user(self):
 		frappe.set_user(USER_A)
-		frappe.cache().delete_value(f"doctype:count:Note:{USER_A}")
-		frappe.cache().delete_value(f"doctype:count:Note:{USER_B}")
+		frappe.cache().delete_value(f"doctype:count:Note::{USER_A}")
+		frappe.cache().delete_value(f"doctype:count:Note::{USER_B}")
 		count_a = get_count("Note", cache=1)
 		frappe.set_user(USER_B)
 		count_b = get_count("Note", cache=1)
 		self.assertEqual(count_b, count_a + 1)  # B also sees the private note
 		self.assertEqual(get_count("Note", cache=1), count_b)  # served from cache
-		frappe.cache().delete_value(f"doctype:count:Note:{USER_A}")
-		frappe.cache().delete_value(f"doctype:count:Note:{USER_B}")
+		frappe.cache().delete_value(f"doctype:count:Note::{USER_A}")
+		frappe.cache().delete_value(f"doctype:count:Note::{USER_B}")
 
 	def test_child_table_needs_parent(self):
 		frappe.set_user(USER_A)
@@ -131,3 +131,37 @@ class TestClientGetCount(unittest.TestCase):
 
 		frappe.set_user("Administrator")
 		self.assertEqual(get_count("Note Seen By", filters=filters, parent="Note"), 1)
+
+	def test_shared_parent_only_exposes_its_own_child_rows(self):
+		# Users have no role permission on Role Profile: a share is their only access
+		frappe.set_user("Administrator")
+		profiles = [
+			frappe.get_doc(
+				{"doctype": "Role Profile", "role_profile": f"{TAG} {i}", "roles": [{"role": "Guest"}] * rows}
+			).insert(ignore_permissions=True)
+			for i, rows in enumerate((1, 2))
+		]
+		frappe.set_user(USER_A)
+		self.assertRaises(frappe.PermissionError, get_count, "Has Role", parent="Role Profile")
+
+		frappe.set_user("Administrator")
+		frappe.share.add("Role Profile", profiles[0].name, USER_A, notify=0)
+		own_rows = frappe.db.count("Has Role", {"parenttype": "Role Profile", "parent": profiles[0].name})
+
+		frappe.set_user(USER_A)
+		self.assertEqual(get_count("Has Role", parent="Role Profile"), own_rows)
+		self.assertEqual(
+			get_count("Has Role", filters={"parent": profiles[1].name}, parent="Role Profile"), 0
+		)
+
+	def test_child_rows_of_other_parent_doctypes_are_not_counted(self):
+		# Has Role is also a child table of User, Report, Page...
+		frappe.get_doc("User", USER_A).add_roles("System Manager")
+		expected = frappe.db.count("Has Role", {"parenttype": "Role Profile"})
+		self.assertGreater(frappe.db.count("Has Role"), expected)
+
+		frappe.set_user(USER_A)
+		self.assertEqual(get_count("Has Role", parent="Role Profile"), expected)
+		self.assertEqual(
+			get_count("Has Role", filters={"parenttype": "User"}, parent="Role Profile"), 0
+		)
