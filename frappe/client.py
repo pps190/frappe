@@ -97,19 +97,20 @@ def get_count(doctype, filters=None, debug=False, cache=False, parent=None, dist
 		if cached is not None:
 			return cached
 
-	if frappe.is_table(doctype):
-		check_parent_permission(parent, doctype)
-		count = _get_permitted_child_count(doctype, parent, filters, distinct, debug)
-	elif is_virtual_doctype(doctype):
+	if is_virtual_doctype(doctype):
 		if not frappe.has_permission(doctype, "read"):
 			frappe.throw(_("No permission for {0}").format(_(doctype)), frappe.PermissionError)
 		count = frappe.db.count(doctype, filters, debug)
 	else:
+		if frappe.is_table(doctype):
+			check_parent_permission(parent, doctype)
+
 		distinct_sql = "distinct " if distinct else ""
 		count = frappe.get_list(
 			doctype,
 			filters=filters,
 			fields=[f"count({distinct_sql}`tab{doctype}`.`name`) as total_count"],
+			parent_doctype=parent,
 			order_by=None,
 			limit_page_length=None,
 			debug=debug,
@@ -119,34 +120,6 @@ def get_count(doctype, filters=None, debug=False, cache=False, parent=None, dist
 	if cache and not filters:
 		frappe.cache().set_value(cache_key, count, expires_in_sec=86400)
 	return count
-
-
-def _get_permitted_child_count(doctype, parent, filters, distinct, debug):
-	"""Count the child rows matching `filters` that belong to `parent` documents the user may list."""
-	child_query = frappe.get_list(
-		doctype,
-		filters=filters,
-		fields=[f"`tab{doctype}`.`name`", f"`tab{doctype}`.`parent`", f"`tab{doctype}`.`parenttype`"],
-		parent_doctype=parent,
-		order_by=None,
-		limit_page_length=None,
-		run=False,
-	)
-	if frappe.get_meta(parent).issingle:
-		# no table to list from; check_parent_permission already covered the only document
-		permitted_parents = frappe.db.escape(parent, percent=False)
-	else:
-		permitted_parents = frappe.get_list(
-			parent, fields=[f"`tab{parent}`.`name`"], order_by=None, limit_page_length=None, run=False
-		)
-
-	distinct_sql = "distinct " if distinct else ""
-	return frappe.db.sql(
-		f"""select count({distinct_sql}child.name) from ({child_query}) child
-		where child.parenttype = {frappe.db.escape(parent, percent=False)}
-		and child.parent in ({permitted_parents})""",
-		debug=debug,
-	)[0][0]
 
 
 @frappe.whitelist()
