@@ -81,6 +81,8 @@ def get_count(doctype, filters=None, debug=False, cache=False, parent=None, dist
 	:param parent: parent DocType when counting a child table
 	:param distinct: count distinct names"""
 	filters = get_safe_filters(filters)
+	# same filter checks as `get_list`
+	validate_args(frappe._dict(doctype=doctype, filters=filters))
 	cache = frappe.utils.sbool(cache)
 	distinct = frappe.utils.sbool(distinct)
 	debug = frappe.utils.sbool(debug)

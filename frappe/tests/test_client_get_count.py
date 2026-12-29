@@ -75,6 +75,18 @@ class TestClientGetCount(unittest.TestCase):
 		frappe.set_user(USER_B)
 		self.assertEqual(get_count("ToDo", filters=probe, distinct="1"), 1)
 
+	def test_string_filters_are_not_run_as_sql(self):
+		for user in (USER_A, "Administrator"):
+			frappe.set_user(user)
+			for condition in ("1=1 or 1=1", "exists(select 1 from `tabUser`) or 1=0"):
+				for filters in ([condition], frappe.as_json([condition])):
+					with self.subTest(user=user, filters=filters):
+						self.assertRaises(frappe.ValidationError, get_count, "ToDo", filters=filters)
+
+	def test_unknown_filter_field_is_rejected(self):
+		frappe.set_user(USER_A)
+		self.assertRaises(frappe.DataError, get_count, "ToDo", filters={"no_such_field": 1})
+
 	def test_unrestricted_users_get_the_raw_count(self):
 		filters = {"description": ["like", f"{TAG}%"]}
 		raw = frappe.db.count("ToDo", filters)
