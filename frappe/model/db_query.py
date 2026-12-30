@@ -66,6 +66,7 @@ class DatabaseQuery:
 		self.user = user or frappe.session.user
 		self.ignore_ifnull = False
 		self.flags = frappe._dict()
+		self.parent_doctype = None
 		self.reference_doctype = None
 		self.permission_map = {}
 
@@ -578,6 +579,28 @@ class DatabaseQuery:
 			match_conditions = self.build_match_conditions()
 			if match_conditions:
 				self.conditions.append(f"({match_conditions})")
+
+			if self.doctype_meta.istable and self.parent_doctype and self.user != "Administrator":
+				self.conditions.append(self.get_parent_condition())
+
+	def get_parent_condition(self) -> str:
+		"""Limit a child table to rows of `parent_doctype` documents that the user can list."""
+		condition = f"`tab{self.doctype}`.`parenttype` = {frappe.db.escape(self.parent_doctype, percent=False)}"
+
+		parent_query = DatabaseQuery(self.parent_doctype, user=self.user)
+		if parent_query.doctype_meta.issingle:
+			return condition
+
+		parent_query.reference_doctype = self.parent_doctype
+		parent_query.filters = parent_query.or_filters = []
+		parent_query.build_conditions()
+		if parent_query.conditions:
+			parent_table = f"`tab{self.parent_doctype}`"
+			parent_name = cast_name(f"{parent_table}.`name`")
+			condition += f""" and `tab{self.doctype}`.`parent` in (
+				select {parent_name} from {parent_table} where {" and ".join(parent_query.conditions)})"""
+
+		return condition
 
 	def build_filter_conditions(self, filters, conditions: list, ignore_permissions=None):
 		"""build conditions from user filters"""
