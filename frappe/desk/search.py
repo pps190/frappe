@@ -10,7 +10,8 @@ import frappe
 # Backward compatbility
 from frappe import _, is_whitelisted, validate_and_sanitize_search_inputs
 from frappe.database.schema import SPECIAL_CHAR_PATTERN
-from frappe.permissions import has_permission
+from frappe.model.db_query import DatabaseQuery
+from frappe.permissions import get_role_permissions
 from frappe.utils import cint, cstr, unique
 
 
@@ -20,6 +21,23 @@ def sanitize_searchfield(searchfield):
 
 	if SPECIAL_CHAR_PATTERN.search(searchfield):
 		frappe.throw(_("Invalid Search Field {0}").format(searchfield), frappe.DataError)
+
+
+def has_unrestricted_access(doctype):
+	"""Whether the user's roles give access to every document of the DocType, User Permissions aside.
+	Only then can a Link Field ignore User Permissions."""
+	if frappe.session.user == "Administrator":
+		return True
+
+	if frappe.get_cached_value("User", frappe.session.user, "user_type") != "System User":
+		return False
+
+	ptype = "select" if frappe.only_has_select_perm(doctype) else "read"
+	permissions = get_role_permissions(doctype)
+	if not permissions.get(ptype) or ptype in permissions.get("if_owner", {}):
+		return False
+
+	return not DatabaseQuery(doctype).get_permission_query_conditions()
 
 
 # this is called by the Link Field
@@ -176,7 +194,10 @@ def search_widget(
 			# format a list of fields combining search fields and filter fields
 			fields = get_std_fields_list(meta, searchfield or "name")
 			if filter_fields:
-				fields = list(set(fields + json.loads(filter_fields)))
+				filter_fields = json.loads(filter_fields)
+				for fieldname in filter_fields:
+					sanitize_searchfield(fieldname.strip())
+				fields = list(set(fields + filter_fields))
 			formatted_fields = [f"`tab{meta.name}`.`{f.strip()}`" for f in fields]
 
 			# Insert title field query after name
@@ -201,16 +222,8 @@ def search_widget(
 					# Since we are sorting by alias postgres needs to know number of column we are sorting
 					order_by = f"{len(formatted_fields)} desc nulls last, {order_by}"
 
-			ignore_permissions = (
-				True
-				if doctype == "DocType"
-				else (
-					cint(ignore_user_permissions)
-					and has_permission(
-						doctype,
-						ptype="select" if frappe.only_has_select_perm(doctype) else "read",
-					)
-				)
+			ignore_permissions = doctype == "DocType" or (
+				cint(ignore_user_permissions) and has_unrestricted_access(doctype)
 			)
 
 			values = frappe.get_list(
