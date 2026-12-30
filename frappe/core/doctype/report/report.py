@@ -209,6 +209,7 @@ class Report(Document):
 				)
 
 		result += data.get("result")
+		self.flags.has_total_row = bool(result and data.get("add_total_row"))
 
 		return columns, result
 
@@ -240,6 +241,7 @@ class Report(Document):
 
 		if params.get("add_totals_row"):
 			result = append_totals_row(result)
+		self.flags.has_total_row = bool(result and params.get("add_totals_row"))
 
 		return columns, result
 
