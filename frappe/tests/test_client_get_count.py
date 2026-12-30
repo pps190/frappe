@@ -76,12 +76,64 @@ class TestClientGetCount(unittest.TestCase):
 		self.assertEqual(get_count("ToDo", filters=probe, distinct="1"), 1)
 
 	def test_string_filters_are_not_run_as_sql(self):
-		for user in (USER_A, "Administrator"):
+		for user in (USER_A, USER_B, "Administrator"):
 			frappe.set_user(user)
 			for condition in ("1=1 or 1=1", "exists(select 1 from `tabUser`) or 1=0"):
-				for filters in ([condition], frappe.as_json([condition])):
+				for filters in (condition, [condition], frappe.as_json([condition])):
 					with self.subTest(user=user, filters=filters):
-						self.assertRaises(frappe.ValidationError, get_count, "ToDo", filters=filters)
+						# read as a document name
+						self.assertEqual(get_count("ToDo", filters=filters), 0)
+
+				with self.subTest(user=user, condition=condition):
+					self.assertRaises(
+						frappe.ValidationError, get_count, "ToDo", filters=[[condition, "=", 1]]
+					)
+
+	def test_name_and_pair_filters(self):
+		name = self.todo_b.name
+		description = self.todo_b.description
+		for filters in (
+			name,
+			[name],
+			[name, "no such ToDo"],
+			[["description", description]],
+			[["name", name], {"description": description}],
+			[name, ["ToDo", "description", "=", description]],
+		):
+			for value in (filters, frappe.as_json(filters)):
+				for user, expected in ((USER_A, 0), (USER_B, 1), ("Administrator", 1)):
+					frappe.set_user(user)
+					with self.subTest(user=user, filters=value):
+						self.assertEqual(get_count("ToDo", filters=value), expected)
+
+	def test_null_means_not_set_and_blank_is_left_alone(self):
+		def new_todo(**values):
+			todo = frappe.get_doc(
+				{"doctype": "ToDo", "description": f"{TAG} null", "allocated_to": USER_B}
+			).insert(ignore_permissions=True)
+			frappe.db.set_value("ToDo", todo.name, values)
+
+		new_todo(date=None, reference_name=None)
+		new_todo(date="2020-01-01", reference_name="X")
+
+		def count(field, value):
+			return get_count("ToDo", filters={"description": f"{TAG} null", field: value})
+
+		for user in (USER_B, "Administrator"):
+			frappe.set_user(user)
+			for field in ("date", "reference_name"):
+				with self.subTest(user=user, field=field):
+					self.assertEqual(count(field, None), 1)
+					self.assertEqual(count(field, ["=", None]), 1)
+					self.assertEqual(count(field, ["!=", None]), 1)
+
+		# `get_list` reads a blank date as today and a blank text value as blank or null
+		frappe.set_user(USER_B)
+		for field, value in (("date", ""), ("reference_name", "")):
+			listed = frappe.get_list("ToDo", filters={"description": f"{TAG} null", field: value})
+			with self.subTest(field=field):
+				self.assertEqual(count(field, value), len(listed))
+		self.assertEqual(count("date", ""), 0)
 
 	def test_unknown_filter_field_is_rejected(self):
 		frappe.set_user(USER_A)

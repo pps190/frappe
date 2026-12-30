@@ -76,11 +76,11 @@ def get_count(doctype, filters=None, debug=False, cache=False, parent=None, dist
 	rows of that parent DocType whose parent document the user may list.
 
 	:param doctype: DocType to be counted
-	:param filters: filter list / dict
+	:param filters: filter list / dict, or one or more names
 	:param cache: cache the unfiltered count (per user) for a day
-	:param parent: parent DocType when counting a child table
-	:param distinct: count distinct names"""
-	filters = get_safe_filters(filters)
+	:param parent: parent DocType when counting a child table (ignored for Administrator)
+	:param distinct: count distinct names (ignored for Administrator)"""
+	filters = _get_list_filters(get_safe_filters(filters))
 	# same filter checks as `get_list`
 	validate_args(frappe._dict(doctype=doctype, filters=filters))
 	cache = frappe.utils.sbool(cache)
@@ -119,6 +119,41 @@ def get_count(doctype, filters=None, debug=False, cache=False, parent=None, dist
 	if cache and not filters:
 		frappe.cache().set_value(cache_key, count, expires_in_sec=86400)
 	return count
+
+
+def _get_list_filters(filters):
+	"""Convert the filter forms only `frappe.db.count` accepts to the conditions `get_list` accepts.
+
+	These are a name, a list of names, `[field, value]` pairs and null values. Null means "is not
+	set"; a blank value is a different filter and is left as it is.
+	"""
+	if not filters:
+		return None
+
+	if isinstance(filters, (str, int)):
+		filters = [filters]
+	if isinstance(filters, dict):
+		filters = filters.items()
+	elif all(isinstance(f, (str, int)) for f in filters):
+		return [["name", "in", [str(name) for name in filters]]]
+
+	conditions = []
+	for f in filters:
+		if isinstance(f, dict):
+			conditions += _get_list_filters(f) or []
+			continue
+
+		if isinstance(f, (str, int)):
+			f = ("name", str(f))
+		if len(f) == 2:
+			field, value = f
+			f = (field, *value) if isinstance(value, (list, tuple)) else (field, "=", value)
+
+		*field, operator, value = f[:4]
+		if value is None and operator in ("=", "!="):
+			operator, value = "is", "not set" if operator == "=" else "set"
+		conditions.append([*field, operator, value])
+	return conditions
 
 
 def _get_permitted_child_count(doctype, parent, filters, distinct, debug):
