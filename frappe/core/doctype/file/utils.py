@@ -42,10 +42,10 @@ def make_home_folder() -> None:
 	).insert(ignore_if_duplicate=True)
 
 
-def setup_folder_path(filename: str, new_parent: str) -> None:
+def setup_folder_path(filename: str, new_parent: str, ignore_permissions: bool = False) -> None:
 	file: "File" = frappe.get_doc("File", filename)
 	file.folder = new_parent
-	file.save()
+	file.save(ignore_permissions=ignore_permissions)
 
 	if file.is_folder:
 		from frappe.model.rename_doc import rename_doc
@@ -294,9 +294,9 @@ def update_existing_file_docs(doc: "File") -> None:
 
 def attach_files_to_document(doc: "Document", event) -> None:
 	"""Runs on on_update hook of all documents.
-	Goes through every file linked with the Attach and Attach Image field and attaches
-	the file to the document if not already attached. If no file is found, a new file
-	is created.
+	Goes through every file set or changed in the Attach and Attach Image fields on this save
+	and attaches the file to the document if not already attached. If no file is found, a
+	new file is created.
 	"""
 
 	attach_fields = doc.meta.get("fields", {"fieldtype": ["in", ["Attach", "Attach Image"]]})
@@ -304,6 +304,9 @@ def attach_files_to_document(doc: "Document", event) -> None:
 	for df in attach_fields:
 		# this method runs in on_update hook of all documents
 		# we dont want the update to fail if file cannot be attached for some reason
+		if not doc.has_value_changed(df.fieldname):
+			continue
+
 		value = doc.get(df.fieldname)
 		if not (value or "").startswith(("/files", "/private/files")):
 			continue
@@ -326,6 +329,7 @@ def attach_files_to_document(doc: "Document", event) -> None:
 				"attached_to_name": None,
 				"attached_to_doctype": None,
 				"attached_to_field": None,
+				"owner": frappe.session.user,
 			},
 		)
 
@@ -350,9 +354,11 @@ def attach_files_to_document(doc: "Document", event) -> None:
 			attached_to_field=df.fieldname,
 			folder="Home/Attachments",
 		)
+		messages = len(frappe.local.message_log)
 		try:
 			file.insert(ignore_permissions=True)
 		except Exception:
+			del frappe.local.message_log[messages:]
 			doc.log_error("Error Attaching File")
 
 

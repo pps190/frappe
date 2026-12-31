@@ -5,15 +5,13 @@ import base64
 import hashlib
 import io
 import json
-import mimetypes
 import os
-from copy import copy
 from urllib.parse import unquote
 
 import frappe
 from frappe import _, conf
 from frappe.query_builder.utils import DocType
-from frappe.utils import call_hook_method, cint, cstr, encode, get_files_path, get_hook_method
+from frappe.utils import cint, cstr, encode, get_files_path, get_hook_method
 
 
 class MaxFileSizeReachedError(frappe.ValidationError):
@@ -153,6 +151,8 @@ def get_uploaded_content():
 
 
 def save_file(fname, content, dt, dn, folder=None, decode=False, is_private=0, df=None):
+	from frappe.core.doctype.file.utils import generate_file_name
+
 	if decode:
 		if isinstance(content, str):
 			content = content.encode("utf-8")
@@ -161,17 +161,15 @@ def save_file(fname, content, dt, dn, folder=None, decode=False, is_private=0, d
 			content = content.split(b",")[1]
 		content = safe_b64decode(content)
 
-	file_size = check_max_file_size(content)
-	content_hash = get_content_hash(content)
-	content_type = mimetypes.guess_type(fname)[0]
-	fname = get_file_name(fname, content_hash[-6:])
-	file_data = get_file_data_from_hash(content_hash, is_private=is_private)
-	if not file_data:
-		call_hook_method("before_write_file", file_size=file_size)
+	check_max_file_size(content)
 
-		write_file_method = get_hook_method("write_file", fallback=save_file_on_filesystem)
-		file_data = write_file_method(fname, content, content_type=content_type, is_private=is_private)
-		file_data = copy(file_data)
+	if content:
+		# File writes the content to disk, or reuses a file that has the same content
+		file_data = {"file_name": fname, "content": content}
+	else:
+		# File does not write empty content
+		fname = generate_file_name(fname, is_private=cint(is_private))
+		file_data = save_file_on_filesystem(fname, content, is_private=cint(is_private))
 
 	file_data.update(
 		{
@@ -180,8 +178,6 @@ def save_file(fname, content, dt, dn, folder=None, decode=False, is_private=0, d
 			"attached_to_name": dn,
 			"attached_to_field": df,
 			"folder": folder,
-			"file_size": file_size,
-			"content_hash": content_hash,
 			"is_private": is_private,
 		}
 	)
@@ -377,13 +373,21 @@ def get_file_path(file_name):
 		file_path = "/files/" + file_path
 
 	if file_path.startswith("/private/files/"):
-		file_path = get_files_path(*file_path.split("/private/files/", 1)[1].split("/"), is_private=1)
+		is_private = 1
+		file_path = get_files_path(
+			*file_path.split("/private/files/", 1)[1].split("/"), is_private=is_private
+		)
 
 	elif file_path.startswith("/files/"):
+		is_private = 0
 		file_path = get_files_path(*file_path.split("/files/", 1)[1].split("/"))
 
 	else:
 		frappe.throw(_("There is some problem with the file url: {0}").format(file_path))
+
+	base_path = os.path.realpath(get_files_path(is_private=is_private))
+	if os.path.commonpath((base_path, os.path.realpath(file_path))) != base_path:
+		frappe.throw(_("Cannot access file path {0}").format(file_path))
 
 	return file_path
 
